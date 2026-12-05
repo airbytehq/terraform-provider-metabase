@@ -32,10 +32,11 @@ type MetabaseProvider struct {
 
 // The Terraform model for the provider.
 type MetabaseProviderModel struct {
-	Endpoint     types.String `tfsdk:"endpoint"`      // The URL to the Metabase API.
-	Username     types.String `tfsdk:"username"`      // The user name (or email address) to use to authenticate.
-	Password     types.String `tfsdk:"password"`      // The password to use to authenticate.
-	ApiKey       types.String `tfsdk:"api_key"`       // The API key to use to authenticate. This can be used instead of a user name and password.
+	Endpoint     types.String `tfsdk:"endpoint"` // The URL to the Metabase API.
+	Username     types.String `tfsdk:"username"` // The user name (or email address) to use to authenticate.
+	Password     types.String `tfsdk:"password"` // The password to use to authenticate.
+	ApiKey       types.String `tfsdk:"api_key"`  // The API key to use to authenticate. This can be used instead of a user name and password.
+	SessionToken types.String `tfsdk:"session_token"`
 	ExtraHeaders types.Map    `tfsdk:"extra_headers"` // Additional HTTP headers sent with every request to the Metabase API.
 }
 
@@ -56,16 +57,21 @@ While most Terraform resources fully define the Metabase objects using attribute
 				Optional:            true,
 			},
 			"username": schema.StringAttribute{
-				MarkdownDescription: "The user name (or email address) to use to authenticate. Defaults to `METABASE_USERNAME` unless an API key is configured.",
+				MarkdownDescription: "The user name (or email address) to use to authenticate. Defaults to `METABASE_USERNAME` unless an API key or session token is configured.",
 				Optional:            true,
 			},
 			"password": schema.StringAttribute{
-				MarkdownDescription: "The password to use to authenticate. Defaults to `METABASE_PASSWORD` unless an API key is configured.",
+				MarkdownDescription: "The password to use to authenticate. Defaults to `METABASE_PASSWORD` unless an API key or session token is configured.",
 				Optional:            true,
 				Sensitive:           true,
 			},
 			"api_key": schema.StringAttribute{
-				MarkdownDescription: "The API key to use to authenticate instead of a user name and password. Defaults to `METABASE_API_KEY` unless a user name or password is configured.",
+				MarkdownDescription: "The API key to use to authenticate. Defaults to `METABASE_API_KEY` unless a user name, password, or session token is configured.",
+				Optional:            true,
+				Sensitive:           true,
+			},
+			"session_token": schema.StringAttribute{
+				MarkdownDescription: "An existing Metabase session token to use without signing in. Defaults to `METABASE_SESSION_TOKEN` unless an API key, user name, or password is configured.",
 				Optional:            true,
 				Sensitive:           true,
 			},
@@ -92,14 +98,39 @@ func (data *MetabaseProviderModel) applyEnvFallbacks() {
 	data.Endpoint = withEnvFallback(data.Endpoint, "METABASE_ENDPOINT")
 	configuredApiKey := !data.ApiKey.IsNull()
 	configuredLogin := !data.Username.IsNull() || !data.Password.IsNull()
+	configuredSession := !data.SessionToken.IsNull()
 
-	if !configuredApiKey {
+	if !configuredApiKey && !configuredSession {
 		data.Username = withEnvFallback(data.Username, "METABASE_USERNAME")
 		data.Password = withEnvFallback(data.Password, "METABASE_PASSWORD")
 	}
-	if !configuredLogin {
+	if !configuredLogin && !configuredSession {
 		data.ApiKey = withEnvFallback(data.ApiKey, "METABASE_API_KEY")
 	}
+	if !configuredLogin && !configuredApiKey {
+		data.SessionToken = withEnvFallback(data.SessionToken, "METABASE_SESSION_TOKEN")
+	}
+}
+
+func (data MetabaseProviderModel) validateAuthentication() diag.Diagnostics {
+	var diags diag.Diagnostics
+	login := !data.Username.IsNull() || !data.Password.IsNull()
+	apiKey := !data.ApiKey.IsNull()
+	session := !data.SessionToken.IsNull()
+
+	switch {
+	case (login && apiKey) || (login && session) || (apiKey && session):
+		diags.AddError(
+			"Metabase authentication methods conflict.",
+			"Use only one method: api_key, session_token, or username and password.",
+		)
+	case !(apiKey || session || (!data.Username.IsNull() && !data.Password.IsNull())):
+		diags.AddError(
+			"Metabase credentials are missing or incomplete.",
+			"Set api_key (METABASE_API_KEY), session_token (METABASE_SESSION_TOKEN), or both username and password (METABASE_USERNAME and METABASE_PASSWORD).",
+		)
+	}
+	return diags
 }
 
 // Returns an error for each provider attribute whose value is unknown, which happens when it depends on a value only
@@ -120,6 +151,7 @@ func validateProviderConfigIsKnown(data MetabaseProviderModel) diag.Diagnostics 
 		{"username", data.Username.IsUnknown()},
 		{"password", data.Password.IsUnknown()},
 		{"api_key", data.ApiKey.IsUnknown()},
+		{"session_token", data.SessionToken.IsUnknown()},
 		{"extra_headers", extraHeadersAreUnknown},
 	}
 	for _, attribute := range attributes {
@@ -203,6 +235,11 @@ func (p *MetabaseProvider) Configure(ctx context.Context, req provider.Configure
 		return
 	}
 
+	resp.Diagnostics.Append(data.validateAuthentication()...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var err error
 	var authenticatedClient *metabase.ClientWithResponses
 
@@ -212,12 +249,8 @@ func (p *MetabaseProvider) Configure(ctx context.Context, req provider.Configure
 		return
 	}
 
-	if !data.Username.IsNull() && !data.Password.IsNull() {
-		if !data.ApiKey.IsNull() {
-			resp.Diagnostics.AddError("Only one of username / password or API key can be provided.", "")
-			return
-		}
-
+	switch {
+	case !data.Username.IsNull():
 		authenticatedClient, err = metabase.MakeAuthenticatedClientWithUsernameAndPassword(
 			ctx,
 			data.Endpoint.ValueString(),
@@ -229,12 +262,7 @@ func (p *MetabaseProvider) Configure(ctx context.Context, req provider.Configure
 			resp.Diagnostics.AddError("Failed to create the Metabase client from username and password.", err.Error())
 			return
 		}
-	} else if !data.ApiKey.IsNull() {
-		if !data.Username.IsNull() || !data.Password.IsNull() {
-			resp.Diagnostics.AddError("Only one of username / password or API key can be provided.", "")
-			return
-		}
-
+	case !data.ApiKey.IsNull():
 		authenticatedClient, err = metabase.MakeAuthenticatedClientWithApiKey(
 			ctx,
 			data.Endpoint.ValueString(),
@@ -245,12 +273,16 @@ func (p *MetabaseProvider) Configure(ctx context.Context, req provider.Configure
 			resp.Diagnostics.AddError("Failed to create the Metabase client from the API key.", err.Error())
 			return
 		}
-	} else {
-		resp.Diagnostics.AddError(
-			"Metabase credentials are missing or incomplete.",
-			"Set api_key or METABASE_API_KEY, or provide both username and password (METABASE_USERNAME and METABASE_PASSWORD).",
+	default:
+		authenticatedClient, err = metabase.MakeAuthenticatedClientWithSessionToken(
+			data.Endpoint.ValueString(),
+			data.SessionToken.ValueString(),
+			clientOptions...,
 		)
-		return
+		if err != nil {
+			resp.Diagnostics.AddError("Failed to create the Metabase client from the session token.", err.Error())
+			return
+		}
 	}
 
 	// Data sources only read from Metabase, and do not need the graph trackers.

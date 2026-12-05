@@ -83,3 +83,24 @@ func TestMakeAuthenticatedClientWithUsernameAndPasswordAppliesOptions(t *testing
 		t.Errorf("expected the session header to be preserved, got %q", got)
 	}
 }
+
+func TestMakeAuthenticatedClientWithSessionTokenUsesExistingSession(t *testing.T) {
+	server, received := makeRecordingServer(t)
+
+	client, err := MakeAuthenticatedClientWithSessionToken(server.URL, "existing-session", WithRequestEditorFn(setTestExtraHeader))
+	if err != nil {
+		t.Fatalf("failed to create the client: %v", err)
+	}
+
+	_, _ = client.ListTablesWithResponse(context.Background())
+
+	if len(*received) != 1 {
+		t.Fatalf("expected 1 request without a login, got %d", len(*received))
+	}
+	if got := (*received)[0].Get("X-Metabase-Session"); got != "existing-session" {
+		t.Errorf("expected the existing session header, got %q", got)
+	}
+	if got := (*received)[0].Get(testExtraHeaderName); got != testExtraHeaderValue {
+		t.Errorf("expected the extra header to be set, got %q", got)
+	}
+}

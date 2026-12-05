@@ -15,6 +15,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
 
 var providerConfig = fmt.Sprintf(`
@@ -104,8 +105,9 @@ func TestValidateProviderConfigIsKnown(t *testing.T) {
 				data.Username = types.StringUnknown()
 				data.Password = types.StringUnknown()
 				data.ApiKey = types.StringUnknown()
+				data.SessionToken = types.StringUnknown()
 			},
-			expectedPaths: []string{"username", "password", "api_key"},
+			expectedPaths: []string{"username", "password", "api_key", "session_token"},
 		},
 		"unknown extra headers": {
 			update: func(data *MetabaseProviderModel) {
@@ -146,6 +148,7 @@ func TestApplyEnvFallbacks(t *testing.T) {
 	t.Setenv("METABASE_API_KEY", "env-key")
 	t.Setenv("METABASE_USERNAME", "env-user")
 	t.Setenv("METABASE_PASSWORD", "env-password")
+	t.Setenv("METABASE_SESSION_TOKEN", "env-session")
 
 	tests := map[string]struct {
 		config MetabaseProviderModel
@@ -153,10 +156,11 @@ func TestApplyEnvFallbacks(t *testing.T) {
 	}{
 		"fallback to environment": {
 			want: MetabaseProviderModel{
-				Endpoint: types.StringValue("https://env.example.com/api"),
-				ApiKey:   types.StringValue("env-key"),
-				Username: types.StringValue("env-user"),
-				Password: types.StringValue("env-password"),
+				Endpoint:     types.StringValue("https://env.example.com/api"),
+				ApiKey:       types.StringValue("env-key"),
+				Username:     types.StringValue("env-user"),
+				Password:     types.StringValue("env-password"),
+				SessionToken: types.StringValue("env-session"),
 			},
 		},
 		"configured API key and endpoint take precedence": {
@@ -179,6 +183,15 @@ func TestApplyEnvFallbacks(t *testing.T) {
 				Password: types.StringValue("env-password"),
 			},
 		},
+		"configured session takes precedence": {
+			config: MetabaseProviderModel{
+				SessionToken: types.StringValue("config-session"),
+			},
+			want: MetabaseProviderModel{
+				Endpoint:     types.StringValue("https://env.example.com/api"),
+				SessionToken: types.StringValue("config-session"),
+			},
+		},
 	}
 
 	for name, test := range tests {
@@ -193,6 +206,7 @@ func TestApplyEnvFallbacks(t *testing.T) {
 				{"api_key", test.config.ApiKey, test.want.ApiKey},
 				{"username", test.config.Username, test.want.Username},
 				{"password", test.config.Password, test.want.Password},
+				{"session_token", test.config.SessionToken, test.want.SessionToken},
 			} {
 				if !field.got.Equal(field.want) {
 					t.Errorf("Unexpected value for %s", field.name)
@@ -200,6 +214,68 @@ func TestApplyEnvFallbacks(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateAuthentication(t *testing.T) {
+	t.Parallel()
+
+	credential := types.StringValue("test-credential")
+	for _, test := range []struct {
+		name    string
+		config  MetabaseProviderModel
+		wantErr bool
+	}{
+		{"api key", MetabaseProviderModel{ApiKey: credential}, false},
+		{"login", MetabaseProviderModel{Username: credential, Password: credential}, false},
+		{"session", MetabaseProviderModel{SessionToken: credential}, false},
+		{"missing credentials", MetabaseProviderModel{}, true},
+		{"incomplete login", MetabaseProviderModel{Username: credential}, true},
+		{"session and api key", MetabaseProviderModel{SessionToken: credential, ApiKey: credential}, true},
+		{"session and login", MetabaseProviderModel{SessionToken: credential, Username: credential, Password: credential}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if diags := test.config.validateAuthentication(); diags.HasError() != test.wantErr {
+				t.Errorf("Unexpected authentication diagnostics: %v", diags)
+			}
+		})
+	}
+}
+
+func TestAccSessionToken(t *testing.T) {
+	if os.Getenv("TF_ACC") == "" {
+		t.Skip("Skipping Metabase acceptance test")
+	}
+
+	endpoint := os.Getenv("METABASE_URL")
+	client, err := metabase.NewClientWithResponses(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := client.CreateSessionWithResponse(t.Context(), metabase.CreateSessionBody{
+		Username: os.Getenv("METABASE_USERNAME"),
+		Password: os.Getenv("METABASE_PASSWORD"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.JSON200 == nil {
+		t.Fatalf("Session creation failed with status %d", session.StatusCode())
+	}
+
+	t.Setenv("METABASE_SESSION_TOKEN", session.JSON200.Id)
+	t.Setenv("METABASE_API_KEY", "")
+	t.Setenv("METABASE_USERNAME", "")
+	t.Setenv("METABASE_PASSWORD", "")
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: fmt.Sprintf("provider \"metabase\" { endpoint = %q }\n%s", endpoint, testAccCollectionsDataSourceArchived()),
+				Check:  resource.TestCheckResourceAttrSet("data.metabase_collections.test", "collections.#"),
+			},
+		},
+	})
 }
 
 func TestMakeClientOptions(t *testing.T) {
