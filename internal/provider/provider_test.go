@@ -141,6 +141,67 @@ func TestValidateProviderConfigIsKnown(t *testing.T) {
 	}
 }
 
+func TestApplyEnvFallbacks(t *testing.T) {
+	t.Setenv("METABASE_ENDPOINT", "https://env.example.com/api")
+	t.Setenv("METABASE_API_KEY", "env-key")
+	t.Setenv("METABASE_USERNAME", "env-user")
+	t.Setenv("METABASE_PASSWORD", "env-password")
+
+	tests := map[string]struct {
+		config MetabaseProviderModel
+		want   MetabaseProviderModel
+	}{
+		"fallback to environment": {
+			want: MetabaseProviderModel{
+				Endpoint: types.StringValue("https://env.example.com/api"),
+				ApiKey:   types.StringValue("env-key"),
+				Username: types.StringValue("env-user"),
+				Password: types.StringValue("env-password"),
+			},
+		},
+		"configured API key and endpoint take precedence": {
+			config: MetabaseProviderModel{
+				Endpoint: types.StringValue("https://config.example.com/api"),
+				ApiKey:   types.StringValue("config-key"),
+			},
+			want: MetabaseProviderModel{
+				Endpoint: types.StringValue("https://config.example.com/api"),
+				ApiKey:   types.StringValue("config-key"),
+			},
+		},
+		"configured username picks login and fills missing password": {
+			config: MetabaseProviderModel{
+				Username: types.StringValue("config-user"),
+			},
+			want: MetabaseProviderModel{
+				Endpoint: types.StringValue("https://env.example.com/api"),
+				Username: types.StringValue("config-user"),
+				Password: types.StringValue("env-password"),
+			},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			test.config.applyEnvFallbacks()
+			for _, field := range []struct {
+				name string
+				got  types.String
+				want types.String
+			}{
+				{"endpoint", test.config.Endpoint, test.want.Endpoint},
+				{"api_key", test.config.ApiKey, test.want.ApiKey},
+				{"username", test.config.Username, test.want.Username},
+				{"password", test.config.Password, test.want.Password},
+			} {
+				if !field.got.Equal(field.want) {
+					t.Errorf("Unexpected value for %s", field.name)
+				}
+			}
+		})
+	}
+}
+
 func TestMakeClientOptions(t *testing.T) {
 	t.Parallel()
 

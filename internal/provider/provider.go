@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -51,20 +52,20 @@ While most Terraform resources fully define the Metabase objects using attribute
 
 		Attributes: map[string]schema.Attribute{
 			"endpoint": schema.StringAttribute{
-				MarkdownDescription: "The URL to the Metabase API.",
-				Required:            true,
+				MarkdownDescription: "The URL to the Metabase API. Defaults to `METABASE_ENDPOINT`.",
+				Optional:            true,
 			},
 			"username": schema.StringAttribute{
-				MarkdownDescription: "The user name (or email address) to use to authenticate.",
+				MarkdownDescription: "The user name (or email address) to use to authenticate. Defaults to `METABASE_USERNAME` unless an API key is configured.",
 				Optional:            true,
 			},
 			"password": schema.StringAttribute{
-				MarkdownDescription: "The password to use to authenticate.",
+				MarkdownDescription: "The password to use to authenticate. Defaults to `METABASE_PASSWORD` unless an API key is configured.",
 				Optional:            true,
 				Sensitive:           true,
 			},
 			"api_key": schema.StringAttribute{
-				MarkdownDescription: "The API key to use to authenticate. This can be used instead of a user name and password.",
+				MarkdownDescription: "The API key to use to authenticate instead of a user name and password. Defaults to `METABASE_API_KEY` unless a user name or password is configured.",
 				Optional:            true,
 				Sensitive:           true,
 			},
@@ -75,6 +76,29 @@ While most Terraform resources fully define the Metabase objects using attribute
 				Sensitive:           true,
 			},
 		},
+	}
+}
+
+func withEnvFallback(value types.String, name string) types.String {
+	if value.IsNull() {
+		if fallback := os.Getenv(name); fallback != "" {
+			return types.StringValue(fallback)
+		}
+	}
+	return value
+}
+
+func (data *MetabaseProviderModel) applyEnvFallbacks() {
+	data.Endpoint = withEnvFallback(data.Endpoint, "METABASE_ENDPOINT")
+	configuredApiKey := !data.ApiKey.IsNull()
+	configuredLogin := !data.Username.IsNull() || !data.Password.IsNull()
+
+	if !configuredApiKey {
+		data.Username = withEnvFallback(data.Username, "METABASE_USERNAME")
+		data.Password = withEnvFallback(data.Password, "METABASE_PASSWORD")
+	}
+	if !configuredLogin {
+		data.ApiKey = withEnvFallback(data.ApiKey, "METABASE_API_KEY")
 	}
 }
 
@@ -169,6 +193,16 @@ func (p *MetabaseProvider) Configure(ctx context.Context, req provider.Configure
 		return
 	}
 
+	data.applyEnvFallbacks()
+	if data.Endpoint.ValueString() == "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("endpoint"),
+			"The Metabase API endpoint is missing.",
+			"Set the endpoint attribute or the METABASE_ENDPOINT environment variable.",
+		)
+		return
+	}
+
 	var err error
 	var authenticatedClient *metabase.ClientWithResponses
 
@@ -212,7 +246,10 @@ func (p *MetabaseProvider) Configure(ctx context.Context, req provider.Configure
 			return
 		}
 	} else {
-		resp.Diagnostics.AddError("Either username / password or API key must be provided.", "")
+		resp.Diagnostics.AddError(
+			"Metabase credentials are missing or incomplete.",
+			"Set api_key or METABASE_API_KEY, or provide both username and password (METABASE_USERNAME and METABASE_PASSWORD).",
+		)
 		return
 	}
 
