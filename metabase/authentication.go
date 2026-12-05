@@ -28,18 +28,17 @@ func MakeAuthenticatedClientWithUsernameAndPassword(ctx context.Context, endpoin
 		return nil, errors.New("received unexpected response from the Metabase session API")
 	}
 
-	// Authenticated calls are made by passing the session ID in a Metabase-specific header.
-	apiKeyProvider, err := securityprovider.NewSecurityProviderApiKey("header", "X-Metabase-Session", sessionResp.JSON200.Id)
+	return MakeAuthenticatedClientWithSessionToken(endpoint, sessionResp.JSON200.Id, opts...)
+}
+
+// MakeAuthenticatedClientWithSessionToken uses an existing Metabase session without signing in.
+func MakeAuthenticatedClientWithSessionToken(endpoint string, sessionToken string, opts ...ClientOption) (*ClientWithResponses, error) {
+	sessionProvider, err := securityprovider.NewSecurityProviderApiKey("header", "X-Metabase-Session", sessionToken)
 	if err != nil {
 		return nil, err
 	}
 
-	authenticatedClient, err := NewClientWithResponses(endpoint, slices.Concat(opts, []ClientOption{WithRequestEditorFn(apiKeyProvider.Intercept)})...)
-	if err != nil {
-		return nil, err
-	}
-
-	return authenticatedClient, nil
+	return NewClientWithResponses(endpoint, slices.Concat(opts, []ClientOption{WithRequestEditorFn(sessionProvider.Intercept)})...)
 }
 
 // Returns an API client configured with the given API key, and any additional options.

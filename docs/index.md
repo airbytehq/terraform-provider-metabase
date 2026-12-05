@@ -39,8 +39,9 @@ provider "metabase" {
 
 ### Optional
 
-- `api_key` (String, Sensitive) The API key to use to authenticate instead of a user name and password. Defaults to `METABASE_API_KEY` unless a user name or password is configured.
+- `api_key` (String, Sensitive) The API key to use to authenticate. Defaults to `METABASE_API_KEY` unless a user name, password, or session token is configured.
 - `endpoint` (String) The URL to the Metabase API. Defaults to `METABASE_ENDPOINT`.
 - `extra_headers` (Map of String, Sensitive) Additional HTTP headers to send with every request to the Metabase API. Useful when Metabase sits behind a proxy that expects credentials of its own, for example a Cloudflare Access service token (`CF-Access-Client-Id` and `CF-Access-Client-Secret`).
-- `password` (String, Sensitive) The password to use to authenticate. Defaults to `METABASE_PASSWORD` unless an API key is configured.
-- `username` (String) The user name (or email address) to use to authenticate. Defaults to `METABASE_USERNAME` unless an API key is configured.
+- `password` (String, Sensitive) The password to use to authenticate. Defaults to `METABASE_PASSWORD` unless an API key or session token is configured.
+- `session_token` (String, Sensitive) An existing Metabase session token to use without signing in. Defaults to `METABASE_SESSION_TOKEN` unless an API key, user name, or password is configured.
+- `username` (String) The user name (or email address) to use to authenticate. Defaults to `METABASE_USERNAME` unless an API key or session token is configured.
